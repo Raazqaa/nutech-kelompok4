@@ -1,0 +1,9 @@
+---
+project_root: "{{ lookup('env', 'PROJECT_ROOT') | default('/workspace', true) }}"
+image_registry: "{{ lookup('env', 'IMAGE_REGISTRY') | default('localhost:5000', true) }}"
+image_name: "{{ image_registry }}/lelangsisa-app"
+app_name: "LelangSisa"
+db_user: "lelangsisa"
+docker_network: "lelangsisa-net"
+compose_file: "{{ project_root }}/docker-compose.yml"
+state_dir: "{{ lookup('env', 'STATE_DIR') | default(project_root ~ '/.deploy-state', true) }}"

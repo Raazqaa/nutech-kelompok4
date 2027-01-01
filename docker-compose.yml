@@ -1,0 +1,259 @@
+services:
+  # Init container: generate random local secrets ONLY when env vars are not injected (e.g. via Ansible Vault)
+  secrets-init:
+    image: alpine:3.20
+    restart: "no"
+    mem_limit: 32m
+    environment:
+      DB_PASSWORD_OVERRIDE: ${DB_PASSWORD:-}
+      APP_KEY_OVERRIDE: ${APP_KEY:-}
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /secrets
+        if [ -n "$$DB_PASSWORD_OVERRIDE" ]; then
+          printf '%s' "$$DB_PASSWORD_OVERRIDE" > /secrets/db_password
+        elif [ ! -s /secrets/db_password ]; then
+          head -c 24 /dev/urandom | base64 | tr -d '\n/+=' > /secrets/db_password
+        fi
+        if [ -n "$$APP_KEY_OVERRIDE" ]; then
+          printf '%s' "$$APP_KEY_OVERRIDE" > /secrets/app_key
+        elif [ ! -s /secrets/app_key ]; then
+          printf 'base64:%s' "$$(head -c 32 /dev/urandom | base64 | tr -d '\n')" > /secrets/app_key
+        fi
+        chmod 444 /secrets/db_password /secrets/app_key
+    volumes:
+      - secrets_data:/secrets
+    networks:
+      - internal
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: ${DB_NAME:-lelangsisa}
+      POSTGRES_USER: ${DB_USER:-lelangsisa}
+      POSTGRES_PASSWORD_FILE: /run/secrets-init/db_password
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - secrets_data:/run/secrets-init:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-lelangsisa} -d ${DB_NAME:-lelangsisa}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 96m
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    image: ${IMAGE_NAME:-lelangsisa-app}:${APP_VERSION:-latest}
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile
+      target: production
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-LelangSisa}
+      APP_ENV: ${APP_ENV:-production}
+      APP_DEBUG: ${APP_DEBUG:-false}
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+      APP_KEY: ${APP_KEY:-}
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_DATABASE: ${DB_NAME:-lelangsisa}
+      DB_USERNAME: ${DB_USER:-lelangsisa}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      CACHE_STORE: redis
+      SESSION_DRIVER: redis
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      LOG_CHANNEL: stderr
+      LOG_STDERR_FORMATTER: Monolog\Formatter\JsonFormatter
+      RUN_MIGRATIONS: "true"
+      RUN_SEEDER: ${RUN_SEEDER:-false}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
+      SYNC_PUBLIC_ASSETS: "true"
+    labels:
+      co.elastic.logs/enabled: "true"
+      com.lelangsisa.service: "app"
+      com.lelangsisa.env: ${APP_ENV:-production}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      - app_storage:/var/www/html/storage
+      - public_assets:/var/www/public-shared
+      - secrets_data:/run/secrets-init:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "REMOTE_ADDR=127.0.0.1 SCRIPT_NAME=/health SCRIPT_FILENAME=/var/www/html/public/index.php REQUEST_METHOD=GET REQUEST_URI=/health cgi-fcgi -bind -connect 127.0.0.1:9000 | grep -q '\"status\":\"ok\"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  scheduler:
+    image: ${IMAGE_NAME:-lelangsisa-app}:${APP_VERSION:-latest}
+    restart: unless-stopped
+    mem_limit: 128m
+    command: ["php", "artisan", "schedule:work"]
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-LelangSisa}
+      APP_ENV: ${APP_ENV:-production}
+      APP_DEBUG: ${APP_DEBUG:-false}
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+      APP_KEY: ${APP_KEY:-}
+      DB_CONNECTION: pgsql
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_DATABASE: ${DB_NAME:-lelangsisa}
+      DB_USERNAME: ${DB_USER:-lelangsisa}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      CACHE_STORE: redis
+      SESSION_DRIVER: redis
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      LOG_CHANNEL: stderr
+      LOG_STDERR_FORMATTER: Monolog\Formatter\JsonFormatter
+      RUN_MIGRATIONS: "false"
+      SYNC_PUBLIC_ASSETS: "false"
+    labels:
+      co.elastic.logs/enabled: "true"
+      com.lelangsisa.service: "scheduler"
+      com.lelangsisa.env: ${APP_ENV:-production}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      - app_storage:/var/www/html/storage
+      - secrets_data:/run/secrets-init:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'schedule:work' >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  nginx:
+    image: ${NGINX_IMAGE:-lelangsisa-nginx}:${APP_VERSION:-latest}
+    build:
+      context: ./docker/nginx
+    restart: unless-stopped
+    mem_limit: 64m
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8080}:80"
+    labels:
+      co.elastic.logs/enabled: "true"
+      com.lelangsisa.service: "nginx"
+      com.lelangsisa.env: ${APP_ENV:-production}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      - public_assets:/var/www/html/public:ro
+      - nginx_logs:/var/log/nginx
+    networks:
+      internal:
+      lelangsisa-net:
+        aliases:
+          - ${APP_ENV:-production}-nginx
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health | grep -q 'ok'"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  prometheus:
+    image: lelangsisa-prometheus:${APP_VERSION:-latest}
+    build:
+      context: ./monitoring/prometheus
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      nginx:
+        condition: service_healthy
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+    volumes:
+      - prometheus_data:/prometheus
+    networks:
+      internal:
+      lelangsisa-net:
+        aliases:
+          - prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/healthy | grep -q 'Healthy'"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  internal:
+    name: ${COMPOSE_PROJECT_NAME:-lelangsisa-prod}-internal
+  lelangsisa-net:
+    name: ${DOCKER_NETWORK:-lelangsisa-net}
+
+volumes:
+  secrets_data:
+  pg_data:
+  redis_data:
+  app_storage:
+  public_assets:
+  nginx_logs:
+  prometheus_data:
