@@ -1,0 +1,43 @@
+name: Kubernetes
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: ["feature/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    name: k8s-deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Buat cluster dan muat image
+        run: |
+          kind create cluster --wait 120s
+          docker build -f docker/app/Dockerfile --target production -t lelangsisa-app:k8s .
+          docker build -t lelangsisa-nginx:k8s docker/nginx
+          kind load docker-image lelangsisa-app:k8s lelangsisa-nginx:k8s
+
+      - name: Deploy
+        run: bash scripts/k8s-deploy.sh
+
+      - name: Health check lewat Service
+        run: |
+          kubectl -n lelangsisa port-forward service/web 8082:80 &
+          sleep 5
+          curl -fsS --retry 5 --retry-delay 5 --retry-connrefused http://localhost:8082/health
+          curl -fsS -o /dev/null http://localhost:8082/
+          kubectl -n lelangsisa get pods,svc | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnosa kalau gagal
+        if: failure()
+        run: |
+          kubectl -n lelangsisa get pods -o wide
+          kubectl -n lelangsisa describe pods
+          kubectl -n lelangsisa logs deployment/web --all-containers --tail=80

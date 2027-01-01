@@ -1,0 +1,8 @@
+server.host: "0.0.0.0"
+elasticsearch.hosts: ["http://elasticsearch:9200"]
+# Kunci lokal untuk demo (security Elasticsearch dimatikan)
+xpack.encryptedSavedObjects.encryptionKey: "lelangsisa-demo-lokal-bukan-rahasia-32char"
+xpack.actions.preconfigured:
+  server-log:
+    name: Server log
+    actionTypeId: .server-log
