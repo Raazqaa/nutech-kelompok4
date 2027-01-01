@@ -1,0 +1,47 @@
+name: DAST
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: ["feature/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  zap:
+    name: zap-baseline
+    runs-on: ubuntu-latest
+    env:
+      APP_PORT: "8080"
+      RUN_SEEDER: "true"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Jalankan aplikasi (staging sementara)
+        run: docker compose up -d --build --wait --wait-timeout 240 nginx
+
+      - name: Cek health
+        run: curl -fsS http://localhost:8080/health
+
+      # -I: temuan level peringatan dicatat di laporan, tidak menggagalkan job
+      - name: OWASP ZAP baseline scan
+        run: |
+          mkdir -p report
+          chmod 777 report
+          docker run --rm --network host \
+            -v "$PWD/report:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://localhost:8080 -I \
+            -r zap.html -J zap.json -w zap.md
+
+      - name: Log container kalau gagal
+        if: failure()
+        run: docker compose logs --tail 100
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: report/
