@@ -1,0 +1,53 @@
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+app/.env
+app/.env.*
+!app/.env.example
+*.vault_pass
+.vault_pass
+ansible/vault_pass.txt
+# all_vault.yml boleh di-commit HANYA dalam bentuk terenkripsi (ansible-vault)
+.deploy-state/
+monitoring/alertmanager/discord_url.txt
+*.pem
+*.key
+*.crt
+
+# Dependencies & Build Artifacts
+app/vendor/
+app/node_modules/
+app/public/build/
+app/public/hot
+app/coverage/
+node_modules/
+vendor/
+
+# Laravel Runtime & Local Databases
+app/storage/*.key
+app/storage/logs/*.log
+app/storage/framework/cache/data/*
+app/storage/framework/sessions/*
+app/storage/framework/views/*
+app/bootstrap/cache/*.php
+app/database/*.sqlite
+app/database/*.sqlite-journal
+app/database/*.sqlite-wal
+app/database/*.sqlite-shm
+.phpunit.result.cache
+app/.phpunit.cache/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary & Logs
+*.log
+tmp/
+.scannerwork/
+
+sonar_token.txt
