@@ -10,7 +10,7 @@ pipeline {
     environment {
         IMAGE_REGISTRY   = 'localhost:5000'
         IMAGE_NAME       = "${IMAGE_REGISTRY}/lelangsisa-app"
-        APP_VERSION      = "${env.BUILD_NUMBER}"
+        APP_VERSION      = "${env.BRANCH_NAME}-${env.BUILD_NUMBER}"
         SONAR_HOST_URL   = 'http://sonarqube:9000'
         STAGING_HEALTH   = 'http://staging-nginx/health'
         PROD_HEALTH      = 'http://production-nginx/health'
