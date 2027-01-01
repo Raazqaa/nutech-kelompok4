@@ -1,0 +1,193 @@
+name: Pipeline
+
+on:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+    # checkov:skip=CKV_GHA_7:Input boolean ini hanya untuk demo rollback, tidak memengaruhi isi build
+    inputs:
+      simulasi_gagal:
+        description: "Demo rollback: anggap health check production gagal"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  security:
+    uses: ./.github/workflows/security-scan.yml
+
+  compliance:
+    uses: ./.github/workflows/compliance.yml
+
+  kubernetes:
+    uses: ./.github/workflows/k8s.yml
+
+  publish:
+    name: publish-image
+    needs: [ci, security, compliance, kubernetes]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Siapkan nama image
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/lelangsisa-app" >> "$GITHUB_ENV"
+          echo "VERSION=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Login GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build dan push
+        run: |
+          docker build -f docker/app/Dockerfile --target production -t "$IMAGE:$VERSION" .
+          docker push "$IMAGE:$VERSION"
+
+  staging:
+    name: deploy-staging
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      HEALTH_CHECK_URL: http://localhost:8081/health
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Siapkan Ansible, registry, dan rahasia sementara
+        run: |
+          pip install --quiet ansible-core
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          DB_PASS=$(openssl rand -hex 16)
+          APP_KEY_TMP="base64:$(openssl rand -base64 32)"
+          echo "::add-mask::$DB_PASS"
+          echo "::add-mask::$APP_KEY_TMP"
+          {
+            echo "DB_PASS=$DB_PASS"
+            echo "APP_KEY_TMP=$APP_KEY_TMP"
+            echo "PROJECT_ROOT=$GITHUB_WORKSPACE"
+            echo "IMAGE_REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+            echo "VERSION=sha-${GITHUB_SHA::7}"
+          } >> "$GITHUB_ENV"
+
+      - name: Deploy staging dengan Ansible
+        working-directory: ansible
+        run: |
+          ansible-playbook deploy.yml -i inventory/staging/hosts.ini \
+            -e "app_version=$VERSION" -e "db_password=$DB_PASS" -e "app_key=$APP_KEY_TMP"
+
+      - name: Health check staging (3x, jeda 30 detik)
+        run: |
+          for i in 1 2 3; do
+            curl -fsS "$HEALTH_CHECK_URL" && exit 0
+            echo "Percobaan $i gagal"; sleep 30
+          done
+          exit 1
+
+      - name: DAST OWASP ZAP terhadap staging
+        run: |
+          mkdir -p report
+          chmod 777 report
+          docker run --rm --network host -v "$PWD/report:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://localhost:8081 -I -r zap.html -J zap.json -w zap.md
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-staging
+          path: report/
+
+  production:
+    name: deploy-production
+    needs: staging
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Approval manual: atur Required reviewers di Settings > Environments > production
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    env:
+      HEALTH_CHECK_URL: http://localhost:8080/health
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Siapkan Ansible, registry, dan rahasia sementara
+        run: |
+          pip install --quiet ansible-core
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          DB_PASS=$(openssl rand -hex 16)
+          APP_KEY_TMP="base64:$(openssl rand -base64 32)"
+          echo "::add-mask::$DB_PASS"
+          echo "::add-mask::$APP_KEY_TMP"
+          {
+            echo "DB_PASS=$DB_PASS"
+            echo "APP_KEY_TMP=$APP_KEY_TMP"
+            echo "PROJECT_ROOT=$GITHUB_WORKSPACE"
+            echo "IMAGE_REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+            echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/lelangsisa-app"
+            echo "VERSION=sha-${GITHUB_SHA::7}"
+          } >> "$GITHUB_ENV"
+
+      # Runner selalu kosong, jadi versi production terakhir dipasang dulu sebagai pijakan rollback
+      - name: Pasang versi production sebelumnya (kalau ada)
+        working-directory: ansible
+        run: |
+          if docker pull "$IMAGE:production"; then
+            docker tag "$IMAGE:production" "$IMAGE:previous"
+            docker push "$IMAGE:previous"
+            ansible-playbook deploy.yml -i inventory/production/hosts.ini \
+              -e "app_version=previous" -e "db_password=$DB_PASS" -e "app_key=$APP_KEY_TMP"
+          else
+            echo "Belum ada versi production sebelumnya, rollback belum bisa dipakai."
+          fi
+
+      - name: Deploy production dan health check
+        run: |
+          cd ansible
+          ansible-playbook deploy.yml -i inventory/production/hosts.ini \
+            -e "app_version=$VERSION" -e "db_password=$DB_PASS" -e "app_key=$APP_KEY_TMP"
+          for i in 1 2 3; do
+            curl -fsS "$HEALTH_CHECK_URL" && break
+            [ "$i" = 3 ] && exit 1
+            sleep 30
+          done
+          if [ "${{ inputs.simulasi_gagal }}" = "true" ]; then
+            echo "Simulasi: health check production gagal"
+            exit 1
+          fi
+
+      - name: Rollback otomatis
+        if: failure()
+        working-directory: ansible
+        run: |
+          ansible-playbook deploy.yml -i inventory/production/hosts.ini \
+            -e rollback=true -e "app_version=$VERSION" -e "db_password=$DB_PASS" -e "app_key=$APP_KEY_TMP"
+          curl -fsS "$HEALTH_CHECK_URL"
+          echo "Rollback berhasil ke versi: $(cat "$GITHUB_WORKSPACE/.deploy-state/production_current_version")" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tandai image sebagai versi production
+        run: |
+          docker tag "$IMAGE:$VERSION" "$IMAGE:production"
+          docker push "$IMAGE:production"
