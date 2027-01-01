@@ -1,0 +1,143 @@
+---
+- name: Deploy LelangSisa application stack (with registry pull and rollback)
+  hosts: all
+  gather_facts: false
+
+  vars:
+    rollback: false
+    target_version: "{{ app_version }}"
+    version_file: "{{ state_dir }}/{{ deploy_env }}_current_version"
+    previous_version_file: "{{ state_dir }}/{{ deploy_env }}_previous_version"
+    compose_env:
+      COMPOSE_PROJECT_NAME: "{{ compose_project_name }}"
+      DOCKER_NETWORK: "{{ docker_network }}"
+      IMAGE_NAME: "{{ image_name }}"
+      APP_VERSION: "{{ resolved_version }}"
+      APP_NAME: "{{ app_name }}"
+      APP_ENV: "{{ app_env }}"
+      APP_DEBUG: "{{ app_debug }}"
+      APP_URL: "{{ app_url }}"
+      APP_PORT: "{{ app_port | string }}"
+      PROMETHEUS_PORT: "{{ prometheus_port | string }}"
+      DB_NAME: "{{ db_name }}"
+      DB_USER: "{{ db_user }}"
+      DB_PASSWORD: "{{ db_password }}"
+      APP_KEY: "{{ app_key }}"
+      RUN_SEEDER: "{{ run_seeder }}"
+
+  tasks:
+    - name: Ensure deployment state directory exists
+      ansible.builtin.file:
+        path: "{{ state_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Check existing current version record
+      ansible.builtin.stat:
+        path: "{{ version_file }}"
+      register: current_version_stat
+
+    - name: Read current version if recorded
+      ansible.builtin.slurp:
+        src: "{{ version_file }}"
+      register: current_version_raw
+      when: current_version_stat.stat.exists
+
+    - name: Check existing previous version record
+      ansible.builtin.stat:
+        path: "{{ previous_version_file }}"
+      register: prev_version_stat
+
+    - name: Read previous version if recorded
+      ansible.builtin.slurp:
+        src: "{{ previous_version_file }}"
+      register: prev_version_raw
+      when: prev_version_stat.stat.exists
+
+    - name: Resolve target image version (deploy vs rollback)
+      ansible.builtin.set_fact:
+        existing_version: "{{ (current_version_raw.content | b64decode | trim) if current_version_stat.stat.exists else '' }}"
+        previous_version: "{{ (prev_version_raw.content | b64decode | trim) if prev_version_stat.stat.exists else '' }}"
+
+    # Rollback: kalau versi gagal sudah sempat tercatat, mundur ke versi sebelumnya.
+    # Kalau belum tercatat, versi "current" masih versi bagus terakhir.
+    - name: Resolve versi yang akan dijalankan
+      ansible.builtin.set_fact:
+        resolved_version: >-
+          {{ target_version if not (rollback | bool)
+             else (previous_version if existing_version == (target_version | string) else existing_version) }}
+
+    - name: Fail rollback if no previous version exists
+      ansible.builtin.fail:
+        msg: "Rollback diminta untuk {{ deploy_env }}, tetapi file {{ previous_version_file }} tidak ditemukan."
+      when:
+        - rollback | bool
+        - resolved_version | string | trim == ""
+
+    - name: Log in to container registry when credentials are provided via Vault
+      ansible.builtin.command:
+        cmd: "docker login {{ image_registry }} -u {{ vault_registry_username }} --password-stdin"
+        stdin: "{{ vault_registry_password }}"
+      no_log: true
+      when:
+        - vault_registry_username is defined
+        - vault_registry_username | length > 0
+        - vault_registry_password is defined
+        - vault_registry_password | length > 0
+      changed_when: false
+
+    - name: Pull target image from registry
+      ansible.builtin.command:
+        cmd: "docker pull {{ image_name }}:{{ resolved_version }}"
+      register: pull_result
+      changed_when: "'Downloaded newer image' in pull_result.stdout or 'Pull complete' in pull_result.stdout"
+
+    - name: Build image nginx dan prometheus (config ikut di dalam image)
+      ansible.builtin.command:
+        cmd: "docker compose -f {{ compose_file }} -p {{ compose_project_name }} build nginx{{ ' prometheus' if 'prometheus' in compose_services else '' }}"
+      environment: "{{ compose_env }}"
+      when: not (rollback | bool)
+      changed_when: false
+
+    - name: Gracefully stop existing app and scheduler containers before switching version
+      ansible.builtin.command:
+        cmd: "docker compose -f {{ compose_file }} -p {{ compose_project_name }} stop -t 20 app scheduler"
+      environment: "{{ compose_env }}"
+      register: stop_result
+      failed_when: false
+      changed_when: existing_version != resolved_version
+
+    - name: Start/update stack with target version via Docker Compose
+      ansible.builtin.command:
+        cmd: "docker compose -f {{ compose_file }} -p {{ compose_project_name }} up -d --wait --wait-timeout 150 {{ compose_services | join(' ') }}"
+      environment: "{{ compose_env }}"
+      register: up_result
+      changed_when: "'Recreated' in up_result.stderr or 'Created' in up_result.stderr or 'Started' in up_result.stderr"
+
+    - name: Verify application /health endpoint returns HTTP 200
+      # checkov:skip=CKV2_ANSIBLE_1:Health check lewat network Docker internal, tanpa TLS
+      ansible.builtin.uri:
+        url: "{{ health_check_url }}"
+        method: GET
+        status_code: 200
+        return_content: true
+      register: health_resp
+      retries: 3
+      delay: 10
+      until: health_resp.status == 200
+
+    - name: Record previous version when deploying a new build
+      ansible.builtin.copy:
+        dest: "{{ previous_version_file }}"
+        content: "{{ existing_version }}\n"
+        mode: "0644"
+      when:
+        - not (rollback | bool)
+        - existing_version | length > 0
+        - existing_version != resolved_version
+
+    - name: Record current deployed version
+      ansible.builtin.copy:
+        dest: "{{ version_file }}"
+        content: "{{ resolved_version }}\n"
+        mode: "0644"
