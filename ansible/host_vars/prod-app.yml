@@ -1,0 +1,6 @@
+---
+app_port: 8080
+app_version: "{{ lookup('env', 'APP_VERSION') | default('1.0.0', true) }}"
+db_name: "lelangsisa"
+deploy_env: "production"
+health_check_url: "{{ lookup('env', 'HEALTH_CHECK_URL') | default('http://production-nginx/health', true) }}"
