@@ -1,0 +1,12 @@
+#!/bin/sh
+# Blokir commit yang berisi secret (GitLeaks lewat Docker).
+# Aktifkan sekali per clone: git config core.hooksPath .githooks
+ROOT="$(git rev-parse --show-toplevel)"
+MSYS_NO_PATHCONV=1 docker run --rm -v "$ROOT:/repo" \
+  -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+  ghcr.io/gitleaks/gitleaks:v8.21.2 git /repo --pre-commit --staged --redact --verbose
+status=$?
+if [ $status -ne 0 ]; then
+  echo "Commit dibatalkan: GitLeaks menemukan secret, atau Docker belum jalan."
+fi
+exit $status

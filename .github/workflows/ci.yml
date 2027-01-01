@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: testing
+          POSTGRES_USER: testing
+          POSTGRES_PASSWORD: testing # hanya database sementara di CI
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U testing"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+
+    defaults:
+      run:
+        working-directory: app
+
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: testing
+      DB_USERNAME: testing
+      DB_PASSWORD: testing
+      REDIS_HOST: 127.0.0.1
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql, redis
+          coverage: pcov
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Install dependensi
+        run: |
+          composer install --no-interaction --prefer-dist
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Siapkan env
+        run: |
+          cp ../.env.example .env
+          php artisan key:generate
+
+      - name: Test dan coverage minimal 70%
+        run: vendor/bin/pest --coverage --min=70
+
+  docker:
+    name: docker-build
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build image production
+        run: docker build -f docker/app/Dockerfile -t lelangsisa:ci .
