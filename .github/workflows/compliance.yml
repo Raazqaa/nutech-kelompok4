@@ -1,0 +1,64 @@
+name: Compliance
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: ["feature/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  opa:
+    name: opa-conftest
+    runs-on: ubuntu-latest
+    env:
+      OPA_VERSION: "1.23.3"
+      CONFTEST_VERSION: "0.71.1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Pasang OPA dan Conftest
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL -o "$HOME/bin/opa" "https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}/opa_linux_amd64_static"
+          chmod +x "$HOME/bin/opa"
+          curl -fsSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" \
+            | tar xz -C "$HOME/bin" conftest
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Test policy (opa test)
+        run: |
+          set -o pipefail
+          mkdir -p report
+          opa test policy -v --coverage --format=json > report/coverage.json
+          opa test policy -v | tee report/opa-test.txt
+
+      - name: Cek Dockerfile dan Compose terhadap policy
+        run: |
+          set -o pipefail
+          conftest test docker/app/Dockerfile docker/nginx/Dockerfile docker/jenkins/Dockerfile monitoring/prometheus/Dockerfile \
+            --policy policy --namespace dockerfile | tee report/dockerfile.txt
+          conftest test docker-compose.yml --policy policy --namespace compose | tee report/compose.txt
+
+      - name: Ringkasan compliance
+        if: always()
+        run: |
+          {
+            echo "## Laporan Compliance (OPA)"
+            for f in report/*.txt; do
+              echo "### $f"
+              echo '```'
+              cat "$f"
+              echo '```'
+            done
+            echo "Coverage policy: $(jq -r '.coverage // "tidak tersedia"' report/coverage.json)%"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compliance-report
+          path: report/
