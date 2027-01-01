@@ -1,0 +1,52 @@
+groups:
+  - name: lelangsisa_alerts
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Service {{ $labels.job }} down ({{ $labels.instance }})"
+          description: "Target {{ $labels.instance }} pada job {{ $labels.job }} tidak merespons lebih dari 1 menit."
+
+      - alert: HighCPUUsage
+        expr: (100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)) > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU usage tinggi pada {{ $labels.instance }}"
+          description: "Penggunaan CPU > 80% selama 5 menit (nilai saat ini: {{ $value | printf \"%.1f\" }}%)."
+
+      - alert: HighMemoryUsage
+        expr: ((1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100) > 85
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memory usage tinggi pada {{ $labels.instance }}"
+          description: "Penggunaan RAM > 85% (nilai saat ini: {{ $value | printf \"%.1f\" }}%)."
+
+      - alert: DiskSpaceCritical
+        expr: ((node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|9p", mountpoint!~"/parent-distro.*"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|9p", mountpoint!~"/parent-distro.*"}) * 100) < 15
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sisa disk kritis pada {{ $labels.instance }} ({{ $labels.mountpoint }})"
+          description: "Ruang disk tersisa < 15% (sisa: {{ $value | printf \"%.1f\" }}%)."
+
+      - alert: HighHTTPErrorRate
+        expr: >-
+          (
+            sum(rate(lelangsisa_http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(lelangsisa_http_requests_total[5m])), 0.001)
+          ) * 100 > 5
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HTTP 5xx error rate tinggi pada LelangSisa"
+          description: "Rasio error HTTP 5xx > 5% selama 2 menit (nilai: {{ $value | printf \"%.2f\" }}%)."
