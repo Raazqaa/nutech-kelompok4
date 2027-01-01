@@ -1,0 +1,120 @@
+---
+- name: Provision target host for LelangSisa DevSecOps stack
+  hosts: all
+  gather_facts: true
+  become: true
+
+  tasks:
+    - name: Update apt cache on Debian/Ubuntu targets
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_os_family == "Debian"
+
+    - name: Install base system dependencies (Python, curl, git, ca-certificates)
+      ansible.builtin.apt:
+        name:
+          - python3
+          - python3-pip
+          - python3-venv
+          - curl
+          - git
+          - jq
+          - ca-certificates
+          - gnupg
+          - lsb-release
+        state: present
+      when: ansible_os_family == "Debian"
+
+    - name: Check if Docker CLI is already installed
+      ansible.builtin.command: docker --version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker Engine and Compose plugin via official apt repo
+      when:
+        - ansible_os_family == "Debian"
+        - docker_check.rc != 0
+      block:
+        - name: Ensure apt keyrings directory exists
+          ansible.builtin.file:
+            path: /etc/apt/keyrings
+            state: directory
+            mode: "0755"
+
+        - name: Download Docker GPG key
+          ansible.builtin.get_url:
+            url: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+            dest: /etc/apt/keyrings/docker.asc
+            mode: "0644"
+
+        - name: Add Docker apt repository
+          ansible.builtin.apt_repository:
+            repo: >-
+              deb [arch={{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }}
+              signed-by=/etc/apt/keyrings/docker.asc]
+              https://download.docker.com/linux/{{ ansible_distribution | lower }}
+              {{ ansible_distribution_release }} stable
+            state: present
+            filename: docker
+
+        - name: Install Docker packages
+          ansible.builtin.apt:
+            name:
+              - docker-ce
+              - docker-ce-cli
+              - containerd.io
+              - docker-buildx-plugin
+              - docker-compose-plugin
+            state: present
+            update_cache: true
+      rescue:
+        - name: Hentikan dengan pesan jelas kalau instalasi Docker gagal
+          ansible.builtin.fail:
+            msg: "Instalasi Docker gagal pada task '{{ ansible_failed_task.name }}'."
+
+    - name: Check if OpenJDK 17 (Jenkins agent runtime) is installed
+      ansible.builtin.command: java -version
+      register: java_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install OpenJDK 17 for Jenkins agent
+      ansible.builtin.apt:
+        name: openjdk-17-jre-headless
+        state: present
+      when:
+        - ansible_os_family == "Debian"
+        - java_check.rc != 0
+
+    - name: Cek apakah systemd benar-benar berjalan
+      ansible.builtin.stat:
+        path: /run/systemd/system
+      register: systemd_run
+
+    - name: Ensure Docker service is enabled and running (when systemd is present)
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+      when:
+        - systemd_run.stat.exists
+        - docker_check.rc == 0 or ansible_os_family == "Debian"
+
+    - name: Ensure shared Docker network exists
+      ansible.builtin.command: "docker network inspect {{ docker_network }}"
+      register: net_inspect
+      changed_when: false
+      failed_when: false
+
+    - name: Create shared Docker network
+      ansible.builtin.command: "docker network create {{ docker_network }}"
+      when: net_inspect.rc != 0
+      changed_when: true
+
+    - name: Ensure deployment state directory exists
+      ansible.builtin.file:
+        path: "{{ state_dir }}"
+        state: directory
+        mode: "0750"

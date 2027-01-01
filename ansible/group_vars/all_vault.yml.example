@@ -1,0 +1,11 @@
+---
+# Template saja. Salin ke ansible/group_vars/all_vault.yml lalu enkripsi:
+#   ansible-vault encrypt ansible/group_vars/all_vault.yml
+# JANGAN commit file plaintext!
+vault_db_password_staging: "GANTI_PASSWORD_DB_STAGING"
+vault_db_password_production: "GANTI_PASSWORD_DB_PRODUCTION"
+vault_app_key_staging: "base64:GANTI_APP_KEY_STAGING_32_BYTE"
+vault_app_key_production: "base64:GANTI_APP_KEY_PRODUCTION_32_BYTE"
+vault_discord_webhook_url: "https://discord.com/api/webhooks/GANTI_ID/GANTI_TOKEN"
+vault_registry_username: ""
+vault_registry_password: ""

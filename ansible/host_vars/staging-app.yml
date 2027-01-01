@@ -1,0 +1,6 @@
+---
+app_port: 8081
+app_version: "{{ lookup('env', 'APP_VERSION') | default('1.0.0', true) }}"
+db_name: "lelangsisa_staging"
+deploy_env: "staging"
+health_check_url: "{{ lookup('env', 'HEALTH_CHECK_URL') | default('http://staging-nginx/health', true) }}"
