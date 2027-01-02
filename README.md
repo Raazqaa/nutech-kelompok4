@@ -1,17 +1,26 @@
 # LelangSisa
 
-Marketplace lelang makanan sisa layak jual (Laravel, PostgreSQL, Redis, Nginx) dengan pipeline DevSecOps.
+![Pipeline](https://github.com/Raazqaa/nutech-kelompok4/actions/workflows/pipeline.yml/badge.svg)
+
+Marketplace lelang makanan sisa yang masih layak jual (Laravel 13, PostgreSQL 16, Redis 7, Nginx) dengan pipeline DevSecOps. Proyek UAS DevOpsSec (KBTI210102), Kelompok-4.
 
 ## Arsitektur
 ```mermaid
-flowchart LR
-  Dev -->|push / PR| GitHub -->|webhook| Jenkins
-  Jenkins --> Test[Pest] --> Sonar[SonarQube] --> Reg[(Registry)]
+flowchart TB
+  Dev -->|push / PR| GitHub
+  GitHub --> Actions[GitHub Actions]
+  GitHub -->|webhook| Jenkins
+  Jenkins --> Test[Build + Pest] --> Sonar[SonarQube] --> Reg[(Registry)]
   Reg -->|Ansible| Staging[Staging :8081] -->|approval| Prod[Production :8080]
   Prod --> Prometheus --> Grafana
   Prometheus --> Alertmanager --> Discord
   Prod -->|log| Filebeat --> Logstash --> Elasticsearch --> Kibana
 ```
+
+## Fitur
+- Lelang makanan surplus dengan penawaran yang dikunci secara atomik
+- REST API dengan autentikasi JWT ([dokumentasi](docs/api.md))
+- `/health` (cek database dan Redis) dan `/metrics` (format Prometheus)
 
 ## Menjalankan lokal (Windows 11 + Docker Desktop)
 1. Salin `.env.example` ke `.env`, isi `SONAR_DB_PASSWORD` dan `GRAFANA_ADMIN_PASSWORD`.
@@ -32,18 +41,32 @@ python elk/kibana/setup.py
 | Prometheus / Alertmanager / Grafana | localhost:9090 / 9093 / 3000 |
 | Kibana | localhost:5601 |
 
-## Menyiapkan pipeline
+## CI/CD
+### GitHub Actions
+| Workflow | Isi |
+|---|---|
+| `ci.yml` | test dan build image |
+| `security-scan.yml` | Gitleaks, Trivy, Checkov, SonarQube |
+| `compliance.yml` | Policy as Code (OPA/Conftest) |
+| `k8s.yml` | deploy ke cluster kind dan health check |
+| `dast.yml` | OWASP ZAP baseline (di Pull Request dan branch `feature/**`) |
+| `pipeline.yml` | push ke `develop`/`main`: jalankan cek di atas (kecuali DAST), publish image ke GHCR, deploy staging, deploy production dengan approval dan rollback |
+
+### Jenkins
 1. Vault: `docker compose -p lelangsisa-ci -f docker-compose.ci.yml exec -w /workspace jenkins sh scripts/buat-vault.sh`, lalu commit `ansible/group_vars/all_vault.yml` (sudah terenkripsi). `ansible/vault_pass.txt` jangan di-commit.
-2. SonarQube: buat token. Buat Quality Gate (new blocker/critical issues = 0, coverage >= 70%, duplikasi < 15%) dan jadikan default.
-3. Jenkins: instal plugin yang disarankan. Tambah credentials: `sonarqube-token` (Secret text), `ansible-vault-password` (Secret file), `discord-webhook-url` (Secret text).
-4. Jenkins: buat **Multibranch Pipeline** ke repo GitHub ini (wajib multibranch, karena pipeline memakai nama branch).
-5. Webhook GitHub: `<url-tunnel>/github-webhook/`, event Push dan Pull request.
+2. SonarQube: buat token dan Quality Gate (blocker/critical = 0, coverage >= 70%, duplikasi < 15%), jadikan default.
+3. Jenkins: tambah credentials `sonarqube-token` (Secret text), `ansible-vault-password` (Secret file), `discord-webhook-url` (Secret text).
+4. Buat **Multibranch Pipeline** ke repository ini.
+5. Webhook GitHub: `<url-tunnel>/github-webhook/`.
 
-## Trigger pipeline
-Push ke `develop`: test, scan, deploy staging. Merge ke `main`: lanjut approval dan deploy production.
-Demo rollback: *Build with Parameters*, centang `SIMULASI_GAGAL` (perlu minimal satu deploy production yang sudah sukses).
+Push ke `develop`: test, scan, deploy staging. Merge ke `main`: approval lalu deploy production.
 
-## Demo kegagalan (container down)
-`docker stop lelangsisa-mon-node-exporter-1`, tunggu sekitar 2 menit, lihat alert ServiceDown di Prometheus dan Discord, lalu `docker start lelangsisa-mon-node-exporter-1`.
+## Kubernetes
+Manifest ada di `k8s/`, panduan di [docs/kubernetes.md](docs/kubernetes.md).
 
-![Pipeline](https://github.com/Raazqaa/nutech-kelompok4/actions/workflows/pipeline.yml/badge.svg)
+## Demo
+- **Rollback:** *Build with Parameters*, centang `SIMULASI_GAGAL` (perlu minimal satu deploy production yang sukses).
+- **Alert:** `docker stop lelangsisa-mon-node-exporter-1`, tunggu sekitar 2 menit, cek alert `ServiceDown` di Discord, lalu `docker start lelangsisa-mon-node-exporter-1`.
+
+## Dokumen lain
+[Arsitektur](docs/architecture.md) · [Keputusan desain](docs/adr) · [Kontribusi](CONTRIBUTING.md) · [Keamanan](SECURITY.md)

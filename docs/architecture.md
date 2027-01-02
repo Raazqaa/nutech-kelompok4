@@ -35,3 +35,5 @@ flowchart LR
 Alur Jenkins sampai production adalah rancangan yang belum dijalankan penuh.
 
 Keputusan desain ada di folder [adr](adr/).
+
+Webhook GitHub memicu Jenkins otomatis.
