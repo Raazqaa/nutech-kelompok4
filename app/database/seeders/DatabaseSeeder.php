@@ -32,10 +32,6 @@ class DatabaseSeeder extends Seeder
             ],
         );
 
-        if (Auction::query()->exists()) {
-            return;
-        }
-
         $items = [
             [
                 'title' => 'Paket 6 Croissant Butter Pagi',
@@ -67,9 +63,80 @@ class DatabaseSeeder extends Seeder
                 'expires_at' => now()->addDays(2),
                 'ends_at' => now()->addHours(6),
             ],
+            [
+                'title' => 'Roti Tawar Gandum Sisa Display',
+                'description' => 'Roti tawar gandum produksi hari ini yang belum terjual, disimpan di etalase tertutup.',
+                'category' => 'Bakery & Roti',
+                'quantity' => '4 bungkus',
+                'starting_price' => 20000,
+                'min_increment' => 2000,
+                'expires_at' => now()->addHours(30),
+                'ends_at' => now()->addHours(8),
+            ],
+            [
+                'title' => 'Nasi Kotak Rendang Acara Kantor',
+                'description' => 'Kelebihan pesanan acara kantor, dikemas tertutup dan belum dibuka.',
+                'category' => 'Makanan Siap Saji',
+                'quantity' => '10 kotak',
+                'starting_price' => 80000,
+                'min_increment' => 5000,
+                'expires_at' => now()->addHours(8),
+                'ends_at' => now()->addHours(3),
+            ],
+            [
+                'title' => 'Buah Potong Segar Campur',
+                'description' => 'Melon, semangka, dan pepaya potong dalam wadah tertutup, disimpan di kulkas.',
+                'category' => 'Bahan Segar',
+                'quantity' => '6 cup',
+                'starting_price' => 30000,
+                'min_increment' => 2000,
+                'expires_at' => now()->addHours(12),
+                'ends_at' => now()->addHours(5),
+            ],
+            [
+                'title' => 'Jus Jeruk Peras Tanpa Gula',
+                'description' => 'Jus jeruk peras pagi ini dalam botol tersegel, simpan dingin.',
+                'category' => 'Minuman',
+                'quantity' => '8 botol',
+                'starting_price' => 35000,
+                'min_increment' => 3000,
+                'expires_at' => now()->addHours(20),
+                'ends_at' => now()->addHours(6),
+            ],
+            [
+                'title' => 'Susu Kurma Botol 250 ml',
+                'description' => 'Stok berlebih dari produksi harian, tersegel dan disimpan di pendingin.',
+                'category' => 'Minuman',
+                'quantity' => '12 botol',
+                'starting_price' => 48000,
+                'min_increment' => 4000,
+                'expires_at' => now()->addHours(36),
+                'ends_at' => now()->addHours(12),
+            ],
+            [
+                'title' => 'Kue Lapis dan Risoles Sisa Arisan',
+                'description' => 'Kue basah dan risoles matang dari pesanan arisan, belum disentuh.',
+                'category' => 'Snack & Kue',
+                'quantity' => '2 tampah',
+                'starting_price' => 40000,
+                'min_increment' => 5000,
+                'expires_at' => now()->addHours(10),
+                'ends_at' => now()->addHours(4),
+            ],
         ];
 
         foreach ($items as $item) {
+            // Seeder aman dijalankan ulang: lelang baru dibuat hanya kalau
+            // belum ada lelang aktif dengan judul yang sama.
+            $masihAktif = Auction::query()->open()
+                ->where('title', $item['title'])
+                ->where('ends_at', '>', now())
+                ->exists();
+
+            if ($masihAktif) {
+                continue;
+            }
+
             Auction::create([
                 ...$item,
                 'seller_id' => $seller->id,
